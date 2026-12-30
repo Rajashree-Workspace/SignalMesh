@@ -32,6 +32,30 @@ type Indicator = {
 type EvidenceSignal = {
   signal: string
   evidence: string
+  source?: string
+}
+
+type AIAnalysis = {
+  status: string
+  model?: string
+  risk?: string
+  confidence?: number
+  summary?: string
+  tactics?: { name: string; evidence: string }[]
+  error?: string
+}
+
+type AnalysisResult = {
+  risk: Risk
+  signals: EvidenceSignal[]
+  signal_count: number
+  summary: string
+  ai_analysis?: AIAnalysis
+  rule_analysis?: {
+    risk?: string
+    signal_count?: number
+  }
+  disclaimer?: string
 }
 
 type Investigation = {
@@ -206,6 +230,126 @@ function ReportTable({ reports }: { reports: Report[] }) {
         </tbody>
       </table>
     </div>
+  )
+}
+
+function AIAnalysisPanel({ result }: { result: AnalysisResult }) {
+  const ai = result.ai_analysis
+  const aiCompleted = ai?.status === 'completed'
+
+  return (
+    <section className="panel ai-analysis-panel">
+      <PanelHeading
+        title="AI Analysis Results"
+        subtitle="Combined local AI and rule-based assessment"
+      />
+
+      <div className="ai-result-content">
+        <div className="ai-result-header">
+          <div>
+            <span className="ai-section-label">FINAL RISK ASSESSMENT</span>
+            <div className="ai-risk-line">
+              <span className={riskClass(result.risk)}>{result.risk} Risk</span>
+              <span className="ai-signal-count">{result.signal_count} detected signals</span>
+            </div>
+          </div>
+
+          <div className={`ai-status ${aiCompleted ? 'ai-status-connected' : 'ai-status-warning'}`}>
+            <span className="ai-status-dot" />
+            {aiCompleted ? 'AI analysis completed' : 'Rule-based fallback'}
+          </div>
+        </div>
+
+        {aiCompleted && (
+          <div className="ai-model-strip">
+            <span>AI ENGINE</span>
+            <strong>{ai?.model || 'Local AI model'}</strong>
+            <span className="ai-confidence">
+              Model confidence estimate: <strong>{ai?.confidence ?? '—'}{ai?.confidence !== undefined ? '%' : ''}</strong>
+            </span>
+          </div>
+        )}
+
+        <div className="ai-summary-box">
+          <strong>Analysis summary</strong>
+          <p>{aiCompleted ? ai?.summary : result.summary}</p>
+        </div>
+
+        {aiCompleted && ai?.tactics && ai.tactics.length > 0 && (
+          <div className="ai-tactics-section">
+            <div className="ai-subheading">
+              <strong>AI-detected manipulation tactics</strong>
+              <span>{ai.tactics.length} findings</span>
+            </div>
+
+            <div className="ai-tactics-grid">
+              {ai.tactics.map((tactic, index) => (
+                <div className="ai-tactic-card" key={`${tactic.name}-${index}`}>
+                  <div className="ai-tactic-title">
+                    <span className="ai-tactic-number">{String(index + 1).padStart(2, '0')}</span>
+                    <strong>{tactic.name}</strong>
+                  </div>
+                  <span className="ai-evidence-label">SUPPORTING EVIDENCE</span>
+                  <p>“{tactic.evidence}”</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="ai-subheading ai-signals-heading">
+          <strong>Combined detection signals</strong>
+          <span>{result.signals.length} signals</span>
+        </div>
+
+        {result.signals.length > 0 ? (
+          <div className="ai-signal-list">
+            {result.signals.map((signal, index) => (
+              <div className="ai-signal-row" key={`${signal.signal}-${index}`}>
+                <div>
+                  <strong>{signal.signal}</strong>
+                  <p>{signal.evidence}</p>
+                </div>
+                <span className={`ai-source-tag ${signal.source === 'AI' ? 'source-ai' : 'source-rules'}`}>
+                  {signal.source || 'Detected'}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-state">No suspicious signals were detected.</div>
+        )}
+
+        {ai && !aiCompleted && (
+          <div className="ai-fallback-note">
+            The local AI model was unavailable for this analysis. SignalMesh has returned its rule-based assessment instead.
+            {ai.error && <p>Technical detail: {ai.error}</p>}
+          </div>
+        )}
+
+        {result.rule_analysis && (
+          <div className="ai-rule-comparison">
+            <div>
+              <span>RULE-BASED RISK</span>
+              <strong>{result.rule_analysis.risk || 'Not available'}</strong>
+            </div>
+            <div>
+              <span>RULE SIGNALS</span>
+              <strong>{result.rule_analysis.signal_count ?? 0}</strong>
+            </div>
+            <div>
+              <span>AI MODEL</span>
+              <strong>{aiCompleted ? 'Phi-3' : 'Unavailable'}</strong>
+            </div>
+          </div>
+        )}
+
+        <div className="ai-disclaimer">
+          <strong>Important assessment note</strong>
+          <p>{result.disclaimer || 'This is an AI-assisted preliminary assessment, not proof of fraud. Review the evidence before taking action.'}</p>
+        </div>
+      </div>
+    </section>
   )
 }
 
@@ -407,20 +551,20 @@ function App() {
   const [settingsSaved, setSettingsSaved] = useState(false)
   const [submittingReport, setSubmittingReport] = useState(false)
 
+  // AI analysis state
+  const [aiResult, setAiResult] = useState<AnalysisResult | null>(null)
+  const [analyzing, setAnalyzing] = useState(false)
+  const [analysisError, setAnalysisError] = useState('')
+
   async function loadReports() {
     try {
       setReportLoadError('')
       const response = await fetch(`${API}/api/reports`)
 
-      if (!response.ok) {
-        throw new Error(`Reports request failed (${response.status}).`)
-      }
+      if (!response.ok) throw new Error(`Reports request failed (${response.status}).`)
 
       const data = await response.json()
-
-      if (!Array.isArray(data.reports)) {
-        throw new Error('The backend returned an unexpected reports response.')
-      }
+      if (!Array.isArray(data.reports)) throw new Error('The backend returned an unexpected reports response.')
 
       setReports(data.reports.map((item: Record<string, unknown>) => ({
         id: String(item.id ?? 'Unknown'),
@@ -441,7 +585,6 @@ function App() {
     try {
       const response = await fetch(`${API}/api/dashboard`)
       if (!response.ok) return
-
       const data = await response.json()
       setDashboard({
         total_reports: Number(data.total_reports ?? 0),
@@ -459,16 +602,9 @@ function App() {
     try {
       setIndicatorError('')
       const response = await fetch(`${API}/api/indicators`)
-
-      if (!response.ok) {
-        throw new Error(`Indicators request failed (${response.status}).`)
-      }
-
+      if (!response.ok) throw new Error(`Indicators request failed (${response.status}).`)
       const data = await response.json()
-
-      if (!Array.isArray(data.indicators)) {
-        throw new Error('The backend returned an unexpected indicators response.')
-      }
+      if (!Array.isArray(data.indicators)) throw new Error('The backend returned an unexpected indicators response.')
 
       const mapped: Indicator[] = data.indicators.map((item: Record<string, unknown>, index: number) => ({
         id: `IND-${String(index + 1).padStart(3, '0')}`,
@@ -478,9 +614,7 @@ function App() {
       }))
 
       setIndicators(mapped)
-      setSelectedIndicatorId(current =>
-        mapped.some(item => item.id === current) ? current : mapped[0]?.id ?? ''
-      )
+      setSelectedIndicatorId(current => mapped.some(item => item.id === current) ? current : mapped[0]?.id ?? '')
     } catch (error) {
       setIndicatorError(error instanceof Error ? error.message : 'Unable to load indicators.')
     } finally {
@@ -492,16 +626,9 @@ function App() {
     try {
       setInvestigationError('')
       const response = await fetch(`${API}/api/investigations`)
-
-      if (!response.ok) {
-        throw new Error(`Investigations request failed (${response.status}).`)
-      }
-
+      if (!response.ok) throw new Error(`Investigations request failed (${response.status}).`)
       const data = await response.json()
-
-      if (!Array.isArray(data.investigations)) {
-        throw new Error('The backend returned an unexpected investigations response.')
-      }
+      if (!Array.isArray(data.investigations)) throw new Error('The backend returned an unexpected investigations response.')
 
       const mapped: Investigation[] = data.investigations.map((item: Record<string, unknown>) => {
         const rawAnalysis = item.analysis && typeof item.analysis === 'object'
@@ -514,6 +641,7 @@ function App() {
             return {
               signal: String(entry.signal ?? 'Detected signal'),
               evidence: String(entry.evidence ?? 'No additional evidence supplied.'),
+              source: String(entry.source ?? ''),
             }
           })
           : []
@@ -537,9 +665,7 @@ function App() {
       })
 
       setInvestigations(mapped)
-      setSelectedCase(current =>
-        mapped.some(item => item.id === current) ? current : mapped[0]?.id ?? ''
-      )
+      setSelectedCase(current => mapped.some(item => item.id === current) ? current : mapped[0]?.id ?? '')
     } catch (error) {
       setInvestigationError(error instanceof Error ? error.message : 'Unable to load investigations.')
     } finally {
@@ -563,6 +689,93 @@ function App() {
   const selectedIndicator = indicators.find(item => item.id === selectedIndicatorId)
   const filteredReports = reports.filter(item => reportFilter === 'All' || item.risk === reportFilter)
   const currentCase = investigations.find(item => item.id === selectedCase)
+
+  async function analyzeReport() {
+    setAnalysisError('')
+    setAiResult(null)
+
+    if (!reportContent.trim()) {
+      setAnalysisError('Please enter the suspicious content before starting AI analysis.')
+      return
+    }
+
+    setAnalyzing(true)
+
+    try {
+      const response = await fetch(`${API}/api/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: reportType,
+          content: reportContent.trim(),
+          context: reportContext.trim(),
+        }),
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(typeof data.detail === 'string' ? data.detail : 'Unable to analyse this content.')
+      }
+
+      if (!data.analysis || typeof data.analysis !== 'object') {
+        throw new Error('The backend returned an unexpected analysis response.')
+      }
+
+      const raw = data.analysis as Record<string, unknown>
+      const rawAI = raw.ai_analysis && typeof raw.ai_analysis === 'object'
+        ? raw.ai_analysis as Record<string, unknown>
+        : undefined
+
+      const signals: EvidenceSignal[] = Array.isArray(raw.signals)
+        ? raw.signals.map((item: unknown) => {
+          const signal = item as Record<string, unknown>
+          return {
+            signal: String(signal.signal ?? 'Detected signal'),
+            evidence: String(signal.evidence ?? 'No evidence supplied.'),
+            source: String(signal.source ?? 'Detected'),
+          }
+        })
+        : []
+
+      const tactics = Array.isArray(rawAI?.tactics)
+        ? rawAI.tactics.map((item: unknown) => {
+          const tactic = item as Record<string, unknown>
+          return {
+            name: String(tactic.name ?? 'Unspecified tactic'),
+            evidence: String(tactic.evidence ?? 'No evidence supplied.'),
+          }
+        })
+        : []
+
+      const riskValue = String(raw.risk ?? 'Low')
+      const validRisk = (['High', 'Medium', 'Low'].includes(riskValue) ? riskValue : 'Low') as Risk
+
+      setAiResult({
+        risk: validRisk,
+        signals,
+        signal_count: Number(raw.signal_count ?? signals.length),
+        summary: String(raw.summary ?? 'No analysis summary was returned.'),
+        ai_analysis: rawAI ? {
+          status: String(rawAI.status ?? 'unavailable'),
+          model: String(rawAI.model ?? ''),
+          risk: String(rawAI.risk ?? ''),
+          confidence: typeof rawAI.confidence === 'number' ? rawAI.confidence : undefined,
+          summary: String(rawAI.summary ?? ''),
+          tactics,
+          error: String(rawAI.error ?? ''),
+        } : undefined,
+        rule_analysis: raw.rule_analysis && typeof raw.rule_analysis === 'object'
+          ? raw.rule_analysis as AnalysisResult['rule_analysis']
+          : undefined,
+        disclaimer: String(raw.disclaimer ?? ''),
+      })
+    } catch (error) {
+      setAnalysisError(error instanceof Error ? error.message : 'Unable to connect to the SignalMesh backend.')
+    } finally {
+      setAnalyzing(false)
+    }
+  }
 
   async function submitReport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -588,25 +801,16 @@ function App() {
       })
 
       const data = await response.json()
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Unable to submit the report.')
+      if (!data.report) throw new Error('The backend response did not contain a report.')
 
-      if (!response.ok) {
-        throw new Error(typeof data.detail === 'string' ? data.detail : 'Unable to submit the report.')
-      }
-
-      if (!data.report) {
-        throw new Error('The backend response did not contain a report.')
-      }
-
-      await Promise.all([
-        loadReports(),
-        loadDashboard(),
-        loadIndicators(),
-        loadInvestigations(),
-      ])
+      await Promise.all([loadReports(), loadDashboard(), loadIndicators(), loadInvestigations()])
 
       setReportSuccess(true)
       setReportContent('')
       setReportContext('')
+      setAiResult(null)
+      setAnalysisError('')
     } catch (error) {
       setReportError(error instanceof Error ? error.message : 'Unable to connect to the SignalMesh backend.')
     } finally {
@@ -658,7 +862,6 @@ function App() {
               ].map(item => {
                 const total = dashboard.high_risk + dashboard.medium_risk + dashboard.low_risk
                 const percentage = total ? Math.round(item.count / total * 100) : 0
-
                 return (
                   <div key={item.label}>
                     <div className="distribution-row">
@@ -696,75 +899,102 @@ function App() {
           <div>
             <div className="eyebrow">Community intelligence</div>
             <h1>Submit a Report</h1>
-            <p>Share suspicious messages, URLs or other possible scam activity.</p>
+            <p>Analyse suspicious content with AI, then decide whether to save it as a report.</p>
           </div>
         </div>
 
         <div className="form-layout">
-          <form className="panel submission-form" onSubmit={submitReport}>
-            <PanelHeading title="Report details" subtitle="Provide the information you received." />
-            <label className="field-label">Submission type</label>
+          <div className="submission-column">
+            <form className="panel submission-form" onSubmit={submitReport}>
+              <PanelHeading title="Report details" subtitle="Provide the information you received." />
+              <label className="field-label">Submission type</label>
 
-            <div className="type-options">
-              {['Message', 'URL', 'Screenshot'].map(type => (
+              <div className="type-options">
+                {['Message', 'URL', 'Screenshot'].map(type => (
+                  <button
+                    type="button"
+                    key={type}
+                    className={`type-option ${reportType === type ? 'selected' : ''}`}
+                    onClick={() => {
+                      setReportType(type)
+                      setReportSuccess(false)
+                      setReportError('')
+                      setAiResult(null)
+                      setAnalysisError('')
+                    }}
+                  >
+                    <span>{type === 'Message' ? '▤' : type === 'URL' ? '↗' : '▧'}</span>
+                    <strong>{type}</strong>
+                    <small>{type === 'Message' ? 'SMS or chat text' : type === 'URL' ? 'Suspicious website' : 'Image evidence description'}</small>
+                  </button>
+                ))}
+              </div>
+
+              <label className="field-label" htmlFor="report-content">
+                {reportType === 'URL' ? 'Suspicious URL' : reportType === 'Screenshot' ? 'Screenshot description' : 'Suspicious message or content'}
+              </label>
+              <textarea
+                id="report-content"
+                rows={7}
+                value={reportContent}
+                onChange={event => {
+                  setReportContent(event.target.value)
+                  setReportSuccess(false)
+                  setAiResult(null)
+                  setAnalysisError('')
+                }}
+                placeholder={
+                  reportType === 'URL'
+                    ? 'Paste the suspicious URL here...'
+                    : reportType === 'Screenshot'
+                      ? 'Describe the screenshot. Direct image upload is not enabled yet...'
+                      : 'Paste the suspicious message here...'
+                }
+              />
+
+              <label className="field-label" htmlFor="report-context">
+                Additional context <span className="optional">(Optional)</span>
+              </label>
+              <textarea
+                id="report-context"
+                rows={3}
+                value={reportContext}
+                onChange={event => {
+                  setReportContext(event.target.value)
+                  setAiResult(null)
+                }}
+                placeholder="Where did you receive it? What made it suspicious?"
+              />
+
+              {reportError && <div className="form-error">{reportError}</div>}
+              {reportSuccess && <div className="form-success">Report submitted successfully and saved to the SignalMesh database.</div>}
+
+              {analysisError && <div className="form-error">{analysisError}</div>}
+
+              <div className="privacy-note">ⓘ Do not include passwords, OTPs, banking credentials or other sensitive personal information.</div>
+
+              <div className="submission-actions">
                 <button
                   type="button"
-                  key={type}
-                  className={`type-option ${reportType === type ? 'selected' : ''}`}
-                  onClick={() => {
-                    setReportType(type)
-                    setReportSuccess(false)
-                    setReportError('')
-                  }}
+                  className="secondary-button"
+                  onClick={() => void analyzeReport()}
+                  disabled={analyzing || submittingReport}
                 >
-                  <span>{type === 'Message' ? '▤' : type === 'URL' ? '↗' : '▧'}</span>
-                  <strong>{type}</strong>
-                  <small>{type === 'Message' ? 'SMS or chat text' : type === 'URL' ? 'Suspicious website' : 'Image evidence description'}</small>
+                  {analyzing ? 'Analysing with AI...' : '✦ Analyse with AI'}
                 </button>
-              ))}
-            </div>
 
-            <label className="field-label" htmlFor="report-content">
-              {reportType === 'URL' ? 'Suspicious URL' : reportType === 'Screenshot' ? 'Screenshot description' : 'Suspicious message or content'}
-            </label>
-            <textarea
-              id="report-content"
-              rows={7}
-              value={reportContent}
-              onChange={event => {
-                setReportContent(event.target.value)
-                setReportSuccess(false)
-              }}
-              placeholder={
-                reportType === 'URL'
-                  ? 'Paste the suspicious URL here...'
-                  : reportType === 'Screenshot'
-                    ? 'Describe the screenshot. Direct image upload is not enabled yet...'
-                    : 'Paste the suspicious message here...'
-              }
-            />
+                <button type="submit" className="primary-button" disabled={submittingReport || analyzing}>
+                  {submittingReport ? 'Submitting report...' : 'Submit & Save Report →'}
+                </button>
+              </div>
 
-            <label className="field-label" htmlFor="report-context">
-              Additional context <span className="optional">(Optional)</span>
-            </label>
-            <textarea
-              id="report-context"
-              rows={3}
-              value={reportContext}
-              onChange={event => setReportContext(event.target.value)}
-              placeholder="Where did you receive it? What made it suspicious?"
-            />
+              <p className="submission-helper">
+                AI analysis does not save a report. Submit & Save Report stores the content in your database.
+              </p>
+            </form>
 
-            {reportError && <div className="form-error">{reportError}</div>}
-            {reportSuccess && (
-              <div className="form-success">Report submitted successfully and saved to the SignalMesh database.</div>
-            )}
-
-            <div className="privacy-note">ⓘ Do not include passwords, OTPs, banking credentials or other sensitive personal information.</div>
-            <button type="submit" className="primary-button full-button" disabled={submittingReport}>
-              {submittingReport ? 'Submitting report...' : 'Submit report →'}
-            </button>
-          </form>
+            {aiResult && <AIAnalysisPanel result={aiResult} />}
+          </div>
 
           <aside className="panel guidance-panel">
             <PanelHeading title="Before submitting" />
@@ -777,10 +1007,10 @@ function App() {
               <p>Do not share account numbers, passwords, OTPs or private information.</p>
             </div>
             <div className="guidance-item">
-              <strong>03 · Share useful context</strong>
-              <p>Tell us how the message reached you and what action it requested.</p>
+              <strong>03 · Analyse before saving</strong>
+              <p>Use AI analysis to review possible manipulation tactics and supporting evidence before submitting a report.</p>
             </div>
-            <div className="guidance-callout">Submitted reports are stored in the SignalMesh backend database.</div>
+            <div className="guidance-callout">SignalMesh provides preliminary AI-assisted assessments. Findings should be reviewed and are not proof of fraud.</div>
           </aside>
         </div>
       </>
@@ -867,7 +1097,7 @@ function App() {
                 </div>
                 <div className="evidence-box">
                   <strong>Interpretation</strong>
-                  <p>This signal was extracted from rule-based analysis of saved reports. Repeated occurrences can help prioritise review, but do not prove fraud.</p>
+                  <p>This signal was extracted from analysis of saved reports. Repeated occurrences can help prioritise review, but do not prove fraud.</p>
                 </div>
               </>
             ) : (
@@ -965,6 +1195,7 @@ function App() {
                         <div>
                           <strong>{signal.signal}</strong>
                           <p>{signal.evidence}</p>
+                          {signal.source && <small>Source: {signal.source}</small>}
                         </div>
                       </div>
                     ))}
@@ -980,7 +1211,7 @@ function App() {
                   </div>
                 )}
 
-                <div className="chart-footnote">Evidence is from preliminary rule-based analysis. It is not proof of fraud or a final investigation finding.</div>
+                <div className="chart-footnote">Evidence is from preliminary AI-assisted and rule-based analysis. It is not proof of fraud or a final investigation finding.</div>
               </>
             ) : (
               <div className="empty-state">
@@ -1075,15 +1306,15 @@ function App() {
             <span className="setting-value">{reportLoadError ? 'Connection issue' : loadingReports ? 'Connecting...' : 'Backend connected'}</span>
           </div>
           <div className="setting-row">
-            <div><strong>Theme</strong><p>Workspace appearance.</p></div>
-            <span className="setting-value">Navy / Blue</span>
+            <div><strong>AI engine</strong><p>Local language model used for preliminary analysis.</p></div>
+            <span className="setting-value">Ollama · Phi-3</span>
           </div>
           <div className="setting-row">
             <div><strong>Data persistence</strong><p>Submitted reports are stored in the backend database.</p></div>
             <span className="setting-value">SQLite backend</span>
           </div>
           <div className="settings-notice">
-            Report submission, retrieval, dashboard statistics, Threat Intelligence and the Investigation queue use the SignalMesh FastAPI backend. Threat Graph data remains illustrative.
+            Report submission, retrieval, dashboard statistics, Threat Intelligence and Investigation use the SignalMesh FastAPI backend. AI analysis uses a local Ollama model. Threat Graph data remains illustrative.
           </div>
           <button className="primary-button" onClick={() => setSettingsSaved(true)}>Save preferences</button>
           {settingsSaved && <span className="save-confirmation">Demo preference acknowledged.</span>}
@@ -1137,7 +1368,7 @@ function App() {
         <header className="topbar">
           <div className="breadcrumb">SignalMesh <span>/</span> {activePage}</div>
           <div className="topbar-right">
-            <span className="demo-label">DEMO ENVIRONMENT</span>
+            <span className="demo-label">AI-ASSISTED ENVIRONMENT</span>
             <span className="topbar-avatar">SM</span>
           </div>
         </header>
