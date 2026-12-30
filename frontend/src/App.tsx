@@ -1,0 +1,1157 @@
+
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import './App.css'
+
+type Page =
+  | 'Overview'
+  | 'Submit a Report'
+  | 'Threat Intelligence'
+  | 'Threat Graph'
+  | 'Investigation'
+  | 'Reports & Analytics'
+  | 'Settings'
+
+type Risk = 'High' | 'Medium' | 'Low'
+
+type Report = {
+  id: string
+  title: string
+  type: string
+  risk: Risk
+  status: string
+  date: string
+}
+
+type Indicator = {
+  id: string
+  name: string
+  count: number
+  category: string
+}
+
+type EvidenceSignal = {
+  signal: string
+  evidence: string
+}
+
+type Investigation = {
+  id: string
+  title: string
+  type: string
+  content: string
+  risk: Risk
+  status: string
+  date: string
+  analysis: {
+    risk?: string
+    signals?: EvidenceSignal[]
+    signal_count?: number
+    summary?: string
+    disclaimer?: string
+  }
+}
+
+type GraphNodeType = 'Pattern' | 'Domain' | 'Phone' | 'Report'
+
+type GraphNode = {
+  id: string
+  type: GraphNodeType
+  label: string
+  x: number
+  y: number
+  description: string
+  evidence: string[]
+}
+
+const API = 'http://127.0.0.1:8000'
+
+const navigation: { label: Page; icon: string }[] = [
+  { label: 'Overview', icon: '◫' },
+  { label: 'Submit a Report', icon: '+' },
+  { label: 'Threat Intelligence', icon: '⌕' },
+  { label: 'Threat Graph', icon: '◎' },
+  { label: 'Investigation', icon: '◈' },
+  { label: 'Reports & Analytics', icon: '▥' },
+  { label: 'Settings', icon: '⚙' },
+]
+
+const graphNodes: GraphNode[] = [
+  {
+    id: 'pattern-bank', type: 'Pattern', label: 'Bank impersonation',
+    x: 500, y: 300,
+    description: 'A sample pattern grouping reports describing urgent bank-account verification requests.',
+    evidence: ['Urgency and account-verification wording', 'Illustrative related reports', 'Associated indicators require further review'],
+  },
+  {
+    id: 'domain-bank', type: 'Domain', label: 'secure-bank-verify.example',
+    x: 220, y: 150,
+    description: 'An illustrative domain appearing in reports about bank-account verification messages.',
+    evidence: ['Illustrative domain indicator', 'Associated with a sample pattern', 'Not independently verified'],
+  },
+  {
+    id: 'phone-bank', type: 'Phone', label: '+91 90000 12345',
+    x: 780, y: 150,
+    description: 'An illustrative phone number appearing in sample bank-related reports.',
+    evidence: ['Repeated in sample descriptions', 'Association is based on demo data', 'Ownership is not established'],
+  },
+  {
+    id: 'report-bank-1', type: 'Report', label: 'SM-001 · Bank verification',
+    x: 220, y: 470,
+    description: 'A sample report describing a fake bank-account verification request.',
+    evidence: ['Source: SMS', 'Status: Under review', 'Illustrative report'],
+  },
+  {
+    id: 'report-bank-2', type: 'Report', label: 'SM-005 · Account alert',
+    x: 780, y: 470,
+    description: 'An illustrative report with wording similar to a bank-impersonation pattern.',
+    evidence: ['Source: WhatsApp', 'Status: Needs investigation', 'Similarity is an investigative lead only'],
+  },
+  {
+    id: 'pattern-delivery', type: 'Pattern', label: 'Fake delivery alerts',
+    x: 500, y: 600,
+    description: 'A sample pattern grouping unexpected parcel notifications and tracking-link reports.',
+    evidence: ['Delivery-related wording', 'Illustrative related reports', 'Some reports mention tracking links'],
+  },
+  {
+    id: 'domain-delivery', type: 'Domain', label: 'parcel-track.example',
+    x: 500, y: 90,
+    description: 'An illustrative domain appearing in parcel-tracking message reports.',
+    evidence: ['Illustrative domain indicator', 'Associated with delivery-alert reports', 'Not independently verified'],
+  },
+  {
+    id: 'report-delivery', type: 'Report', label: 'SM-002 · Parcel link',
+    x: 500, y: 450,
+    description: 'A sample report describing a suspicious parcel-delivery link.',
+    evidence: ['Source: WhatsApp', 'Status: Suspicious', 'Illustrative report'],
+  },
+]
+
+const graphEdges = [
+  { from: 'pattern-bank', to: 'domain-bank' },
+  { from: 'pattern-bank', to: 'phone-bank' },
+  { from: 'pattern-bank', to: 'report-bank-1' },
+  { from: 'pattern-bank', to: 'report-bank-2' },
+  { from: 'pattern-delivery', to: 'domain-delivery' },
+  { from: 'pattern-delivery', to: 'report-delivery' },
+  { from: 'pattern-bank', to: 'pattern-delivery' },
+]
+
+const graphTypeColors: Record<GraphNodeType, string> = {
+  Pattern: '#4779ad',
+  Domain: '#4e9ab5',
+  Phone: '#55a28a',
+  Report: '#c19a5b',
+}
+
+const riskClass = (risk: string) => `risk risk-${risk.toLowerCase()}`
+const statusClass = (status: string) => `status status-${status.toLowerCase().replaceAll(' ', '-')}`
+
+function getIndicatorRisk(count: number): Risk {
+  if (count >= 3) return 'High'
+  if (count >= 2) return 'Medium'
+  return 'Low'
+}
+
+function Metric({ label, value, detail, icon }: { label: string; value: string; detail: string; icon: string }) {
+  return (
+    <div className="metric-card">
+      <div className="metric-top">
+        <span>{label}</span>
+        <span className="metric-icon">{icon}</span>
+      </div>
+      <strong>{value}</strong>
+      <small>{detail}</small>
+    </div>
+  )
+}
+
+function PanelHeading({ title, subtitle, action }: { title: string; subtitle?: string; action?: ReactNode }) {
+  return (
+    <div className="panel-heading">
+      <div>
+        <h3>{title}</h3>
+        {subtitle && <p>{subtitle}</p>}
+      </div>
+      {action}
+    </div>
+  )
+}
+
+function ReportTable({ reports }: { reports: Report[] }) {
+  return (
+    <div className="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th>REPORT</th>
+            <th>TYPE</th>
+            <th>RISK</th>
+            <th>STATUS</th>
+            <th>DATE</th>
+          </tr>
+        </thead>
+        <tbody>
+          {reports.map(item => (
+            <tr key={item.id}>
+              <td><strong>{item.title}</strong><small>{item.id}</small></td>
+              <td>{item.type}</td>
+              <td><span className={riskClass(item.risk)}>{item.risk}</span></td>
+              <td><span className={statusClass(item.status)}>{item.status}</span></td>
+              <td>{item.date}</td>
+            </tr>
+          ))}
+          {reports.length === 0 && (
+            <tr><td colSpan={5} className="empty-state">No reports found.</td></tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function ThreatGraph() {
+  const [filter, setFilter] = useState('All')
+  const [selectedNodeId, setSelectedNodeId] = useState('pattern-bank')
+
+  const visibleNodes = graphNodes.filter(node => filter === 'All' || node.type === filter)
+  const visibleIds = new Set(visibleNodes.map(node => node.id))
+  const visibleEdges = graphEdges.filter(edge => visibleIds.has(edge.from) && visibleIds.has(edge.to))
+  const selectedNode = graphNodes.find(node => node.id === selectedNodeId)
+
+  const connectedNodes = selectedNode
+    ? graphEdges
+      .filter(edge => edge.from === selectedNode.id || edge.to === selectedNode.id)
+      .map(edge => graphNodes.find(node => node.id === (edge.from === selectedNode.id ? edge.to : edge.from)))
+      .filter((node): node is GraphNode => Boolean(node))
+    : []
+
+  const activeIds = new Set([selectedNodeId, ...connectedNodes.map(node => node.id)])
+
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <div className="eyebrow">Relationship analysis</div>
+          <h1>Threat Graph</h1>
+          <p>Explore connections between sample patterns, indicators and reports.</p>
+        </div>
+        <select className="graph-filter" value={filter} onChange={event => setFilter(event.target.value)}>
+          <option value="All">All node types</option>
+          <option value="Pattern">Patterns</option>
+          <option value="Domain">Domains</option>
+          <option value="Phone">Phone numbers</option>
+          <option value="Report">Reports</option>
+        </select>
+      </div>
+
+      <div className="metrics-grid compact-metrics">
+        <Metric label="Graph nodes" value={String(visibleNodes.length)} detail="Visible entities" icon="◎" />
+        <Metric label="Relationships" value={String(visibleEdges.length)} detail="Illustrative connections" icon="⌁" />
+        <Metric label="Pattern groups" value="2" detail="Sample clusters" icon="◈" />
+        <Metric label="Data source" value="Demo" detail="Synthetic graph data" icon="▤" />
+      </div>
+
+      <section className="panel graph-panel">
+        <PanelHeading title="Relationship network" subtitle="Select a node to inspect its details and connected entities." />
+        <div className="graph-stage">
+          <div className="graph-stage-glow" />
+          <svg viewBox="0 0 1000 700" role="img" aria-label="Interactive illustrative threat relationship graph">
+            <defs>
+              <filter id="nodeGlow">
+                <feGaussianBlur stdDeviation="5" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+              <radialGradient id="graphBackground">
+                <stop offset="0%" stopColor="#1c3552" />
+                <stop offset="100%" stopColor="#101e31" />
+              </radialGradient>
+            </defs>
+            <rect x="0" y="0" width="1000" height="700" fill="url(#graphBackground)" />
+
+            {visibleEdges.map(edge => {
+              const from = graphNodes.find(node => node.id === edge.from)!
+              const to = graphNodes.find(node => node.id === edge.to)!
+              const active = activeIds.has(edge.from) && activeIds.has(edge.to)
+
+              return (
+                <g key={`${edge.from}-${edge.to}`}>
+                  <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} className={`graph-link ${active ? 'graph-link-active' : ''}`} />
+                  {active && (
+                    <circle r="4" fill="#a8d7f0">
+                      <animateMotion dur="3s" repeatCount="indefinite" path={`M ${from.x} ${from.y} L ${to.x} ${to.y}`} />
+                    </circle>
+                  )}
+                </g>
+              )
+            })}
+
+            {visibleNodes.map(node => {
+              const active = node.id === selectedNodeId
+              const connected = activeIds.has(node.id)
+              const nodeColor = graphTypeColors[node.type]
+
+              return (
+                <g
+                  key={node.id}
+                  className={`network-node ${active ? 'network-node-selected' : ''} ${connected ? 'network-node-connected' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${node.type}: ${node.label}`}
+                  onClick={() => setSelectedNodeId(node.id)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      setSelectedNodeId(node.id)
+                    }
+                  }}
+                >
+                  {active && <circle cx={node.x} cy={node.y} r="43" fill={nodeColor} opacity=".13" className="node-pulse" />}
+                  <circle cx={node.x} cy={node.y} r={active ? 28 : 23} fill={nodeColor} fillOpacity={active ? '.32' : '.16'} stroke={nodeColor} strokeWidth={active ? 3 : 2} filter={active ? 'url(#nodeGlow)' : undefined} />
+                  <circle cx={node.x} cy={node.y} r="6" fill={nodeColor} />
+                  <text x={node.x} y={node.y + 43} textAnchor="middle" className="network-label">
+                    {node.label.length > 27 ? `${node.label.slice(0, 25)}…` : node.label}
+                  </text>
+                  <text x={node.x} y={node.y + 59} textAnchor="middle" className="network-type">{node.type.toUpperCase()}</text>
+                </g>
+              )
+            })}
+          </svg>
+        </div>
+
+        <div className="graph-legend">
+          {(Object.keys(graphTypeColors) as GraphNodeType[]).map(type => (
+            <span key={type}><i style={{ background: graphTypeColors[type] }} />{type}</span>
+          ))}
+          <span className="graph-legend-note">Select any node to explore its connections</span>
+        </div>
+      </section>
+
+      <div className="graph-information-grid">
+        <section className="panel graph-information-panel">
+          <PanelHeading title="Selected entity" subtitle={selectedNode?.id || 'No entity selected'} />
+          {selectedNode ? (
+            <>
+              <div className="selected-entity-type" style={{ color: graphTypeColors[selectedNode.type] }}>{selectedNode.type}</div>
+              <h3 className="selected-entity-title">{selectedNode.label}</h3>
+              <p className="selected-entity-description">{selectedNode.description}</p>
+              <div className="evidence-list">
+                <strong>Evidence and observations</strong>
+                {selectedNode.evidence.map(item => (
+                  <div className="evidence-list-item" key={item}><span>•</span>{item}</div>
+                ))}
+              </div>
+            </>
+          ) : <p className="empty-state">Select a node to view its details.</p>}
+        </section>
+
+        <section className="panel graph-information-panel">
+          <PanelHeading title="Connected entities" subtitle={`${connectedNodes.length} directly connected`} />
+          {connectedNodes.length ? (
+            <div className="connected-entity-list">
+              {connectedNodes.map(node => (
+                <button key={node.id} className="connected-entity" onClick={() => setSelectedNodeId(node.id)}>
+                  <span className="connected-entity-dot" style={{ background: graphTypeColors[node.type] }} />
+                  <span><strong>{node.label}</strong><small>{node.type} · {node.id}</small></span>
+                  <span className="connected-arrow">→</span>
+                </button>
+              ))}
+            </div>
+          ) : <p className="empty-state">No connected entities are visible with this filter.</p>}
+        </section>
+      </div>
+
+      <div className="network-insight">
+        <strong>How to interpret this graph</strong>
+        <p>Connections represent relationships in illustrative sample data. They are investigative leads only and do not prove common ownership, malicious intent or criminal activity.</p>
+      </div>
+    </>
+  )
+}
+
+function App() {
+  const [activePage, setActivePage] = useState<Page>('Overview')
+
+  const [reports, setReports] = useState<Report[]>([])
+  const [loadingReports, setLoadingReports] = useState(true)
+  const [reportLoadError, setReportLoadError] = useState('')
+
+  const [dashboard, setDashboard] = useState({
+    total_reports: 0,
+    high_risk: 0,
+    medium_risk: 0,
+    low_risk: 0,
+    under_investigation: 0,
+  })
+
+  const [indicators, setIndicators] = useState<Indicator[]>([])
+  const [loadingIndicators, setLoadingIndicators] = useState(true)
+  const [indicatorError, setIndicatorError] = useState('')
+  const [search, setSearch] = useState('')
+  const [indicatorRisk, setIndicatorRisk] = useState('All')
+  const [selectedIndicatorId, setSelectedIndicatorId] = useState('')
+
+  const [investigations, setInvestigations] = useState<Investigation[]>([])
+  const [loadingInvestigations, setLoadingInvestigations] = useState(true)
+  const [investigationError, setInvestigationError] = useState('')
+  const [selectedCase, setSelectedCase] = useState('')
+
+  const [reportType, setReportType] = useState('Message')
+  const [reportContent, setReportContent] = useState('')
+  const [reportContext, setReportContext] = useState('')
+  const [reportSuccess, setReportSuccess] = useState(false)
+  const [reportError, setReportError] = useState('')
+  const [reportFilter, setReportFilter] = useState('All')
+  const [settingsSaved, setSettingsSaved] = useState(false)
+  const [submittingReport, setSubmittingReport] = useState(false)
+
+  async function loadReports() {
+    try {
+      setReportLoadError('')
+      const response = await fetch(`${API}/api/reports`)
+
+      if (!response.ok) {
+        throw new Error(`Reports request failed (${response.status}).`)
+      }
+
+      const data = await response.json()
+
+      if (!Array.isArray(data.reports)) {
+        throw new Error('The backend returned an unexpected reports response.')
+      }
+
+      setReports(data.reports.map((item: Record<string, unknown>) => ({
+        id: String(item.id ?? 'Unknown'),
+        title: String(item.title ?? 'Untitled report'),
+        type: String(item.type ?? 'Message'),
+        risk: (['High', 'Medium', 'Low'].includes(String(item.risk)) ? String(item.risk) : 'Low') as Risk,
+        status: String(item.status ?? 'Analysed'),
+        date: String(item.date ?? ''),
+      })))
+    } catch (error) {
+      setReportLoadError(error instanceof Error ? error.message : 'Unable to load saved reports.')
+    } finally {
+      setLoadingReports(false)
+    }
+  }
+
+  async function loadDashboard() {
+    try {
+      const response = await fetch(`${API}/api/dashboard`)
+      if (!response.ok) return
+
+      const data = await response.json()
+      setDashboard({
+        total_reports: Number(data.total_reports ?? 0),
+        high_risk: Number(data.high_risk ?? 0),
+        medium_risk: Number(data.medium_risk ?? 0),
+        low_risk: Number(data.low_risk ?? 0),
+        under_investigation: Number(data.under_investigation ?? 0),
+      })
+    } catch {
+      // Dashboard data can be refreshed independently.
+    }
+  }
+
+  async function loadIndicators() {
+    try {
+      setIndicatorError('')
+      const response = await fetch(`${API}/api/indicators`)
+
+      if (!response.ok) {
+        throw new Error(`Indicators request failed (${response.status}).`)
+      }
+
+      const data = await response.json()
+
+      if (!Array.isArray(data.indicators)) {
+        throw new Error('The backend returned an unexpected indicators response.')
+      }
+
+      const mapped: Indicator[] = data.indicators.map((item: Record<string, unknown>, index: number) => ({
+        id: `IND-${String(index + 1).padStart(3, '0')}`,
+        name: String(item.name ?? 'Unknown signal'),
+        count: Number(item.count ?? 0),
+        category: String(item.category ?? 'Uncategorised'),
+      }))
+
+      setIndicators(mapped)
+      setSelectedIndicatorId(current =>
+        mapped.some(item => item.id === current) ? current : mapped[0]?.id ?? ''
+      )
+    } catch (error) {
+      setIndicatorError(error instanceof Error ? error.message : 'Unable to load indicators.')
+    } finally {
+      setLoadingIndicators(false)
+    }
+  }
+
+  async function loadInvestigations() {
+    try {
+      setInvestigationError('')
+      const response = await fetch(`${API}/api/investigations`)
+
+      if (!response.ok) {
+        throw new Error(`Investigations request failed (${response.status}).`)
+      }
+
+      const data = await response.json()
+
+      if (!Array.isArray(data.investigations)) {
+        throw new Error('The backend returned an unexpected investigations response.')
+      }
+
+      const mapped: Investigation[] = data.investigations.map((item: Record<string, unknown>) => {
+        const rawAnalysis = item.analysis && typeof item.analysis === 'object'
+          ? item.analysis as Record<string, unknown>
+          : {}
+
+        const signals = Array.isArray(rawAnalysis.signals)
+          ? rawAnalysis.signals.map((signal: unknown) => {
+            const entry = signal as Record<string, unknown>
+            return {
+              signal: String(entry.signal ?? 'Detected signal'),
+              evidence: String(entry.evidence ?? 'No additional evidence supplied.'),
+            }
+          })
+          : []
+
+        return {
+          id: String(item.id ?? 'Unknown'),
+          title: String(item.title ?? 'Untitled report'),
+          type: String(item.type ?? 'Message'),
+          content: String(item.content ?? ''),
+          risk: (['High', 'Medium', 'Low'].includes(String(item.risk)) ? String(item.risk) : 'Low') as Risk,
+          status: String(item.status ?? 'Submitted'),
+          date: String(item.date ?? ''),
+          analysis: {
+            risk: String(rawAnalysis.risk ?? item.risk ?? 'Unknown'),
+            signals,
+            signal_count: Number(rawAnalysis.signal_count ?? signals.length),
+            summary: String(rawAnalysis.summary ?? 'No analysis summary available.'),
+            disclaimer: String(rawAnalysis.disclaimer ?? ''),
+          },
+        }
+      })
+
+      setInvestigations(mapped)
+      setSelectedCase(current =>
+        mapped.some(item => item.id === current) ? current : mapped[0]?.id ?? ''
+      )
+    } catch (error) {
+      setInvestigationError(error instanceof Error ? error.message : 'Unable to load investigations.')
+    } finally {
+      setLoadingInvestigations(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadReports()
+    void loadDashboard()
+    void loadIndicators()
+    void loadInvestigations()
+  }, [])
+
+  const filteredIndicators = useMemo(() => indicators.filter(item => {
+    const matchesSearch = `${item.name} ${item.category} ${item.id}`.toLowerCase().includes(search.toLowerCase())
+    const matchesRisk = indicatorRisk === 'All' || getIndicatorRisk(item.count) === indicatorRisk
+    return matchesSearch && matchesRisk
+  }), [indicators, search, indicatorRisk])
+
+  const selectedIndicator = indicators.find(item => item.id === selectedIndicatorId)
+  const filteredReports = reports.filter(item => reportFilter === 'All' || item.risk === reportFilter)
+  const currentCase = investigations.find(item => item.id === selectedCase)
+
+  async function submitReport(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setReportError('')
+    setReportSuccess(false)
+
+    if (!reportContent.trim()) {
+      setReportError('Please enter the suspicious message, URL or report details.')
+      return
+    }
+
+    setSubmittingReport(true)
+
+    try {
+      const response = await fetch(`${API}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: reportType,
+          content: reportContent.trim(),
+          context: reportContext.trim(),
+        }),
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(typeof data.detail === 'string' ? data.detail : 'Unable to submit the report.')
+      }
+
+      if (!data.report) {
+        throw new Error('The backend response did not contain a report.')
+      }
+
+      await Promise.all([
+        loadReports(),
+        loadDashboard(),
+        loadIndicators(),
+        loadInvestigations(),
+      ])
+
+      setReportSuccess(true)
+      setReportContent('')
+      setReportContext('')
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : 'Unable to connect to the SignalMesh backend.')
+    } finally {
+      setSubmittingReport(false)
+    }
+  }
+
+  function renderOverview() {
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <div className="eyebrow">Intelligence overview</div>
+            <h1>Overview</h1>
+            <p>Monitor suspicious activity and emerging community threat patterns.</p>
+          </div>
+          <button className="primary-button" onClick={() => setActivePage('Submit a Report')}>+ Submit a Report</button>
+        </div>
+
+        <div className="metrics-grid">
+          <Metric label="Total Reports" value={String(dashboard.total_reports)} detail="Saved community submissions" icon="▤" />
+          <Metric label="High Risk" value={String(dashboard.high_risk)} detail="Backend classification" icon="!" />
+          <Metric label="Medium Risk" value={String(dashboard.medium_risk)} detail="Backend classification" icon="◷" />
+          <Metric label="Under Investigation" value={String(dashboard.under_investigation)} detail="Backend report queue" icon="◈" />
+        </div>
+
+        <div className="dashboard-grid">
+          <section className="panel">
+            <PanelHeading title="Report activity" subtitle="Illustrative weekly submission volume" />
+            <div className="activity-chart">
+              {[['Mon', 42], ['Tue', 65], ['Wed', 52], ['Thu', 82], ['Fri', 61], ['Sat', 91], ['Sun', 72]].map(([day, value]) => (
+                <div className="chart-column" key={String(day)}>
+                  <span className="chart-value">{value}</span>
+                  <div className="chart-track"><div className="chart-bar" style={{ height: `${value}%` }} /></div>
+                  <span className="chart-label">{day}</span>
+                </div>
+              ))}
+            </div>
+            <div className="chart-footnote">Illustrative activity data · Not live community intelligence</div>
+          </section>
+
+          <section className="panel">
+            <PanelHeading title="Threat distribution" subtitle="Risk classification from saved reports" />
+            <div className="distribution">
+              {[
+                { label: 'High', count: dashboard.high_risk, color: 'high' },
+                { label: 'Medium', count: dashboard.medium_risk, color: 'medium' },
+                { label: 'Low', count: dashboard.low_risk, color: 'low' },
+              ].map(item => {
+                const total = dashboard.high_risk + dashboard.medium_risk + dashboard.low_risk
+                const percentage = total ? Math.round(item.count / total * 100) : 0
+
+                return (
+                  <div key={item.label}>
+                    <div className="distribution-row">
+                      <span className={`dot dot-${item.color}`} />{item.label} risk <strong>{percentage}%</strong>
+                    </div>
+                    <div className="distribution-track">
+                      <div className={`distribution-fill fill-${item.color}`} style={{ width: `${percentage}%` }} />
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+            <div className="chart-footnote">Calculated from backend report classifications</div>
+          </section>
+        </div>
+
+        <section className="panel recent-panel">
+          <PanelHeading
+            title="Recent reports"
+            subtitle="Latest saved community submissions"
+            action={<button className="text-button" onClick={() => setActivePage('Reports & Analytics')}>View all reports →</button>}
+          />
+          {loadingReports && <div className="empty-state">Loading saved reports...</div>}
+          {reportLoadError && <div className="form-error">{reportLoadError}</div>}
+          <ReportTable reports={reports.slice(0, 5)} />
+        </section>
+      </>
+    )
+  }
+
+  function renderSubmission() {
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <div className="eyebrow">Community intelligence</div>
+            <h1>Submit a Report</h1>
+            <p>Share suspicious messages, URLs or other possible scam activity.</p>
+          </div>
+        </div>
+
+        <div className="form-layout">
+          <form className="panel submission-form" onSubmit={submitReport}>
+            <PanelHeading title="Report details" subtitle="Provide the information you received." />
+            <label className="field-label">Submission type</label>
+
+            <div className="type-options">
+              {['Message', 'URL', 'Screenshot'].map(type => (
+                <button
+                  type="button"
+                  key={type}
+                  className={`type-option ${reportType === type ? 'selected' : ''}`}
+                  onClick={() => {
+                    setReportType(type)
+                    setReportSuccess(false)
+                    setReportError('')
+                  }}
+                >
+                  <span>{type === 'Message' ? '▤' : type === 'URL' ? '↗' : '▧'}</span>
+                  <strong>{type}</strong>
+                  <small>{type === 'Message' ? 'SMS or chat text' : type === 'URL' ? 'Suspicious website' : 'Image evidence description'}</small>
+                </button>
+              ))}
+            </div>
+
+            <label className="field-label" htmlFor="report-content">
+              {reportType === 'URL' ? 'Suspicious URL' : reportType === 'Screenshot' ? 'Screenshot description' : 'Suspicious message or content'}
+            </label>
+            <textarea
+              id="report-content"
+              rows={7}
+              value={reportContent}
+              onChange={event => {
+                setReportContent(event.target.value)
+                setReportSuccess(false)
+              }}
+              placeholder={
+                reportType === 'URL'
+                  ? 'Paste the suspicious URL here...'
+                  : reportType === 'Screenshot'
+                    ? 'Describe the screenshot. Direct image upload is not enabled yet...'
+                    : 'Paste the suspicious message here...'
+              }
+            />
+
+            <label className="field-label" htmlFor="report-context">
+              Additional context <span className="optional">(Optional)</span>
+            </label>
+            <textarea
+              id="report-context"
+              rows={3}
+              value={reportContext}
+              onChange={event => setReportContext(event.target.value)}
+              placeholder="Where did you receive it? What made it suspicious?"
+            />
+
+            {reportError && <div className="form-error">{reportError}</div>}
+            {reportSuccess && (
+              <div className="form-success">Report submitted successfully and saved to the SignalMesh database.</div>
+            )}
+
+            <div className="privacy-note">ⓘ Do not include passwords, OTPs, banking credentials or other sensitive personal information.</div>
+            <button type="submit" className="primary-button full-button" disabled={submittingReport}>
+              {submittingReport ? 'Submitting report...' : 'Submit report →'}
+            </button>
+          </form>
+
+          <aside className="panel guidance-panel">
+            <PanelHeading title="Before submitting" />
+            <div className="guidance-item">
+              <strong>01 · Preserve evidence</strong>
+              <p>Keep the original message or URL where possible. Do not interact with suspicious links.</p>
+            </div>
+            <div className="guidance-item">
+              <strong>02 · Remove personal details</strong>
+              <p>Do not share account numbers, passwords, OTPs or private information.</p>
+            </div>
+            <div className="guidance-item">
+              <strong>03 · Share useful context</strong>
+              <p>Tell us how the message reached you and what action it requested.</p>
+            </div>
+            <div className="guidance-callout">Submitted reports are stored in the SignalMesh backend database.</div>
+          </aside>
+        </div>
+      </>
+    )
+  }
+
+  function renderIntelligence() {
+    const high = indicators.filter(item => getIndicatorRisk(item.count) === 'High').length
+    const medium = indicators.filter(item => getIndicatorRisk(item.count) === 'Medium').length
+    const selectedRisk = selectedIndicator ? getIndicatorRisk(selectedIndicator.count) : 'Low'
+
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <div className="eyebrow">Indicators & patterns</div>
+            <h1>Threat Intelligence</h1>
+            <p>Explore signals detected in reports submitted to the SignalMesh backend.</p>
+          </div>
+          <button className="secondary-button" onClick={() => void loadIndicators()} disabled={loadingIndicators}>
+            {loadingIndicators ? 'Refreshing...' : '↻ Refresh'}
+          </button>
+        </div>
+
+        <div className="metrics-grid compact-metrics">
+          <Metric label="Total Indicators" value={String(indicators.length)} detail="Backend-detected signals" icon="⌕" />
+          <Metric label="High Frequency" value={String(high)} detail="3 or more occurrences" icon="!" />
+          <Metric label="Medium Frequency" value={String(medium)} detail="2 occurrences" icon="◷" />
+          <Metric label="Total Matches" value={String(indicators.reduce((sum, item) => sum + item.count, 0))} detail="Signal occurrences" icon="◎" />
+        </div>
+
+        <div className="intelligence-layout">
+          <section className="panel">
+            <PanelHeading title="Indicator explorer" subtitle="Signals retrieved from saved report analysis" />
+            <div className="filter-row">
+              <input className="search-input" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search indicators..." />
+              <select value={indicatorRisk} onChange={event => setIndicatorRisk(event.target.value)}>
+                <option>All</option><option>High</option><option>Medium</option><option>Low</option>
+              </select>
+            </div>
+
+            {indicatorError && <div className="form-error">{indicatorError}</div>}
+            {loadingIndicators && <div className="empty-state">Loading backend indicators...</div>}
+
+            {!loadingIndicators && !indicatorError && (
+              <div className="indicator-list">
+                {filteredIndicators.map(item => (
+                  <button
+                    key={item.id}
+                    className={`indicator-row ${selectedIndicatorId === item.id ? 'selected' : ''}`}
+                    onClick={() => setSelectedIndicatorId(item.id)}
+                  >
+                    <span className="indicator-main">
+                      <strong>{item.name}</strong>
+                      <small>{item.id} · {item.category} · {item.count} occurrence{item.count === 1 ? '' : 's'}</small>
+                    </span>
+                    <span className={riskClass(getIndicatorRisk(item.count))}>{getIndicatorRisk(item.count)}</span>
+                  </button>
+                ))}
+                {filteredIndicators.length === 0 && (
+                  <div className="empty-state">
+                    {indicators.length === 0
+                      ? 'No indicators detected yet. Indicators will appear here when submitted reports contain matching signals.'
+                      : 'No indicators match these filters.'}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          <section className="panel detail-panel">
+            <PanelHeading title="Indicator details" subtitle={selectedIndicator?.id || 'No indicator selected'} />
+            {selectedIndicator ? (
+              <>
+                <div className="detail-value">{selectedIndicator.name}</div>
+                <span className={riskClass(selectedRisk)}>{selectedRisk} frequency</span>
+                <p className="detail-description">{selectedIndicator.category}</p>
+                <div className="detail-stat-grid">
+                  <div><small>Occurrences</small><strong>{selectedIndicator.count}</strong></div>
+                  <div><small>Category</small><strong>{selectedIndicator.category}</strong></div>
+                </div>
+                <div className="confidence-track">
+                  <div style={{ width: `${Math.min(selectedIndicator.count / Math.max(...indicators.map(item => item.count), 1) * 100, 100)}%` }} />
+                </div>
+                <div className="evidence-box">
+                  <strong>Interpretation</strong>
+                  <p>This signal was extracted from rule-based analysis of saved reports. Repeated occurrences can help prioritise review, but do not prove fraud.</p>
+                </div>
+              </>
+            ) : (
+              <div className="empty-state">Select an indicator to view its details. When no signals have been detected, this panel will remain empty.</div>
+            )}
+            <div className="chart-footnote">Live backend data · Frequency is not a fraud probability.</div>
+          </section>
+        </div>
+      </>
+    )
+  }
+
+  function renderInvestigation() {
+    const high = investigations.filter(item => item.risk === 'High').length
+    const medium = investigations.filter(item => item.risk === 'Medium').length
+    const selected = currentCase
+
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <div className="eyebrow">Threat operations</div>
+            <h1>Investigation & Evidence</h1>
+            <p>Review reports flagged for further attention by the backend analysis.</p>
+          </div>
+          <button className="secondary-button" onClick={() => void loadInvestigations()} disabled={loadingInvestigations}>
+            {loadingInvestigations ? 'Refreshing...' : '↻ Refresh'}
+          </button>
+        </div>
+
+        <div className="metrics-grid compact-metrics">
+          <Metric label="Total cases" value={String(investigations.length)} detail="High and medium risk reports" icon="◈" />
+          <Metric label="High risk" value={String(high)} detail="Backend classification" icon="!" />
+          <Metric label="Medium risk" value={String(medium)} detail="Backend classification" icon="◷" />
+          <Metric label="Submitted" value={String(investigations.filter(item => item.status === 'Submitted').length)} detail="Awaiting review" icon="▤" />
+        </div>
+
+        {investigationError && <div className="form-error">{investigationError}</div>}
+
+        <div className="investigation-layout">
+          <section className="panel">
+            <PanelHeading title="Investigation queue" subtitle="Select a saved report to inspect its evidence." />
+            {loadingInvestigations && <div className="empty-state">Loading investigation reports...</div>}
+
+            {!loadingInvestigations && !investigationError && investigations.map(item => (
+              <button
+                key={item.id}
+                className={`case-row ${selectedCase === item.id ? 'selected' : ''}`}
+                onClick={() => setSelectedCase(item.id)}
+              >
+                <span className="case-id">{item.id}</span>
+                <strong>{item.title}</strong>
+                <span className="case-meta">
+                  <span className={riskClass(item.risk)}>{item.risk}</span>
+                  <span className={statusClass(item.status)}>{item.status}</span>
+                </span>
+              </button>
+            ))}
+
+            {!loadingInvestigations && !investigationError && investigations.length === 0 && (
+              <div className="empty-state">No high- or medium-risk reports are currently in the investigation queue. New qualifying submissions will appear here.</div>
+            )}
+          </section>
+
+          <section className="panel case-detail">
+            {selected ? (
+              <>
+                <PanelHeading title={selected.title} subtitle={`${selected.id} · ${selected.type} · ${selected.date}`} />
+                <div className="case-meta">
+                  <span className={riskClass(selected.risk)}>{selected.risk} risk</span>
+                  <span className={statusClass(selected.status)}>{selected.status}</span>
+                </div>
+
+                <h4>Submitted content</h4>
+                <div className="evidence-box">
+                  <p className="report-evidence-content">{selected.content || 'No report content was returned.'}</p>
+                </div>
+
+                <div className="detail-stat-grid">
+                  <div><small>Detected signals</small><strong>{selected.analysis.signal_count ?? selected.analysis.signals?.length ?? 0}</strong></div>
+                  <div><small>Risk classification</small><strong>{selected.risk}</strong></div>
+                </div>
+
+                <h4>Analysis summary</h4>
+                <div className="evidence-box">
+                  <p>{selected.analysis.summary || 'No analysis summary available.'}</p>
+                </div>
+
+                <h4>Detected evidence</h4>
+                {selected.analysis.signals && selected.analysis.signals.length > 0 ? (
+                  <div className="evidence-list">
+                    {selected.analysis.signals.map((signal, index) => (
+                      <div className="evidence-list-item" key={`${signal.signal}-${index}`}>
+                        <span>•</span>
+                        <div>
+                          <strong>{signal.signal}</strong>
+                          <p>{signal.evidence}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="empty-state">No individual signals were returned for this report.</div>
+                )}
+
+                {selected.analysis.disclaimer && (
+                  <div className="network-insight">
+                    <strong>Important assessment note</strong>
+                    <p>{selected.analysis.disclaimer}</p>
+                  </div>
+                )}
+
+                <div className="chart-footnote">Evidence is from preliminary rule-based analysis. It is not proof of fraud or a final investigation finding.</div>
+              </>
+            ) : (
+              <div className="empty-state">
+                {loadingInvestigations ? 'Waiting for investigation data...' : 'Select a report from the investigation queue to view its evidence.'}
+              </div>
+            )}
+          </section>
+        </div>
+      </>
+    )
+  }
+
+  function renderAnalytics() {
+    const high = reports.filter(item => item.risk === 'High').length
+    const medium = reports.filter(item => item.risk === 'Medium').length
+    const low = reports.filter(item => item.risk === 'Low').length
+
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <div className="eyebrow">Intelligence insights</div>
+            <h1>Reports & Analytics</h1>
+            <p>Review saved report activity and risk distribution.</p>
+          </div>
+          <button className="secondary-button" onClick={() => setReportFilter('All')}>Reset filters</button>
+        </div>
+
+        <div className="metrics-grid">
+          <Metric label="Reports in view" value={String(filteredReports.length)} detail="Saved report list" icon="▤" />
+          <Metric label="High risk" value={String(high)} detail="Saved reports" icon="!" />
+          <Metric label="Medium risk" value={String(medium)} detail="Saved reports" icon="◷" />
+          <Metric label="Low risk" value={String(low)} detail="Saved reports" icon="✓" />
+        </div>
+
+        <section className="panel">
+          <PanelHeading title="Risk distribution" subtitle="Based on reports retrieved from the backend." />
+          <div className="analytics-bars">
+            {[
+              ['High', high, 'high'],
+              ['Medium', medium, 'medium'],
+              ['Low', low, 'low'],
+            ].map(([label, value, color]) => (
+              <div className="analytics-row" key={String(label)}>
+                <span>{label}</span>
+                <div className="analytics-track">
+                  <div className={`analytics-fill fill-${color}`} style={{ width: `${reports.length ? Number(value) / reports.length * 100 : 0}%` }} />
+                </div>
+                <strong>{value}</strong>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="panel recent-panel">
+          <PanelHeading
+            title="Report register"
+            subtitle="Filter saved reports by risk classification."
+            action={
+              <select className="table-filter" value={reportFilter} onChange={event => setReportFilter(event.target.value)}>
+                <option>All</option><option>High</option><option>Medium</option><option>Low</option>
+              </select>
+            }
+          />
+          {loadingReports && <div className="empty-state">Loading saved reports...</div>}
+          {reportLoadError && <div className="form-error">{reportLoadError}</div>}
+          <ReportTable reports={filteredReports} />
+        </section>
+      </>
+    )
+  }
+
+  function renderSettings() {
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <div className="eyebrow">Workspace preferences</div>
+            <h1>Settings</h1>
+            <p>Manage local application preferences and information.</p>
+          </div>
+        </div>
+
+        <section className="panel settings-panel">
+          <PanelHeading title="Workspace configuration" subtitle="Application information and current connection status." />
+          <div className="setting-row">
+            <div><strong>Application name</strong><p>Product identity displayed across the workspace.</p></div>
+            <span className="setting-value">SignalMesh</span>
+          </div>
+          <div className="setting-row">
+            <div><strong>Environment</strong><p>Current frontend data mode.</p></div>
+            <span className="setting-value">{reportLoadError ? 'Connection issue' : loadingReports ? 'Connecting...' : 'Backend connected'}</span>
+          </div>
+          <div className="setting-row">
+            <div><strong>Theme</strong><p>Workspace appearance.</p></div>
+            <span className="setting-value">Navy / Blue</span>
+          </div>
+          <div className="setting-row">
+            <div><strong>Data persistence</strong><p>Submitted reports are stored in the backend database.</p></div>
+            <span className="setting-value">SQLite backend</span>
+          </div>
+          <div className="settings-notice">
+            Report submission, retrieval, dashboard statistics, Threat Intelligence and the Investigation queue use the SignalMesh FastAPI backend. Threat Graph data remains illustrative.
+          </div>
+          <button className="primary-button" onClick={() => setSettingsSaved(true)}>Save preferences</button>
+          {settingsSaved && <span className="save-confirmation">Demo preference acknowledged.</span>}
+        </section>
+      </>
+    )
+  }
+
+  const pageContent: Record<Page, () => ReactNode> = {
+    Overview: renderOverview,
+    'Submit a Report': renderSubmission,
+    'Threat Intelligence': renderIntelligence,
+    'Threat Graph': () => <ThreatGraph />,
+    Investigation: renderInvestigation,
+    'Reports & Analytics': renderAnalytics,
+    Settings: renderSettings,
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark">S</div>
+          <div><strong>SignalMesh</strong><small>COMMUNITY INTELLIGENCE</small></div>
+        </div>
+
+        <div className="sidebar-label">WORKSPACE</div>
+        <nav className="sidebar-nav">
+          {navigation.map(item => (
+            <button
+              key={item.label}
+              className={`nav-item ${activePage === item.label ? 'active' : ''}`}
+              onClick={() => setActivePage(item.label)}
+            >
+              <span className="nav-icon">{item.icon}</span>
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-bottom">
+          <div className="system-status"><span className="online-dot" />Frontend active</div>
+          <div className="profile">
+            <div className="profile-avatar">SM</div>
+            <div><strong>Workspace</strong><small>Community analyst</small></div>
+          </div>
+        </div>
+      </aside>
+
+      <main className="main-area">
+        <header className="topbar">
+          <div className="breadcrumb">SignalMesh <span>/</span> {activePage}</div>
+          <div className="topbar-right">
+            <span className="demo-label">DEMO ENVIRONMENT</span>
+            <span className="topbar-avatar">SM</span>
+          </div>
+        </header>
+
+        <div className="dashboard-content">
+          {pageContent[activePage]()}
+          <footer className="app-footer">
+            SignalMesh · Community Scam Intelligence Network
+            <span>Sample graph data · Backend-connected reports, indicators and investigations</span>
+          </footer>
+        </div>
+      </main>
+    </div>
+  )
+}
+
+export default App
