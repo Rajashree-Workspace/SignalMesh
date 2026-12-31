@@ -691,3 +691,166 @@ def dashboard_summary():
             if report["risk"] in ["High", "Medium"]
         )
     }
+
+
+# ==========================================
+# DYNAMIC THREAT GRAPH
+# ==========================================
+
+@app.get("/api/graph")
+def get_threat_graph():
+    """
+    Build the relationship graph from reports actually stored in SQLite.
+
+    Report-to-indicator edges mean that an analysis detected that signal
+    in the report. Shared-pattern nodes are created only when the same
+    signal occurs in at least two distinct saved reports.
+    """
+
+    reports = fetch_all_reports()
+
+    nodes = []
+    edges = []
+    indicator_reports = {}
+    indicator_details = {}
+
+    # Add one report node for every saved report.
+    for report in reports:
+        report_node_id = f'report-{report["id"]}'
+
+        nodes.append({
+            "id": report_node_id,
+            "type": "Report",
+            "label": report.get("title") or report["id"],
+            "description": report.get("content", "")[:500],
+            "report_id": report["id"],
+            "risk": report.get("risk", "Unknown"),
+            "date": report.get("date", ""),
+            "report_type": report.get("type", "Unknown")
+        })
+
+        analysis = report.get("analysis") or {}
+        signals = analysis.get("signals", [])
+
+        # Avoid duplicate report-to-indicator relationships if an
+        # analysis happens to contain the same signal more than once.
+        seen_in_report = set()
+
+        for signal in signals:
+            if not isinstance(signal, dict):
+                continue
+
+            name = str(signal.get("signal", "")).strip()
+            if not name:
+                continue
+
+            normalized_name = name.casefold()
+            if normalized_name in seen_in_report:
+                continue
+
+            seen_in_report.add(normalized_name)
+
+            indicator_id = (
+                "indicator-"
+                + uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    "signalmesh-indicator:" + normalized_name
+                ).hex[:12]
+            )
+
+            indicator_reports.setdefault(indicator_id, set()).add(
+                report["id"]
+            )
+
+            if indicator_id not in indicator_details:
+                indicator_details[indicator_id] = {
+                    "name": name,
+                    "evidence": [],
+                    "sources": set()
+                }
+
+            evidence = str(signal.get("evidence", "")).strip()
+            source = str(signal.get("source", "")).strip()
+
+            if (
+                evidence
+                and evidence not in indicator_details[indicator_id]["evidence"]
+            ):
+                indicator_details[indicator_id]["evidence"].append(evidence)
+
+            if source:
+                indicator_details[indicator_id]["sources"].add(source)
+
+            edges.append({
+                "source": report_node_id,
+                "target": indicator_id,
+                "label": "contains signal"
+            })
+
+    # Add one indicator node for each distinct analysis signal.
+    for indicator_id, details in indicator_details.items():
+        related_report_ids = sorted(indicator_reports[indicator_id])
+
+        nodes.append({
+            "id": indicator_id,
+            "type": "Indicator",
+            "label": details["name"],
+            "description": (
+                "A signal detected by the analysis engine. "
+                "This is an indicator, not proof of fraud."
+            ),
+            "report_count": len(related_report_ids),
+            "report_ids": related_report_ids,
+            "evidence": details["evidence"][:10],
+            "sources": sorted(details["sources"])
+        })
+
+        # A shared pattern is supported only when the same signal
+        # appears in at least two different saved reports.
+        if len(related_report_ids) >= 2:
+            pattern_id = (
+                "pattern-"
+                + uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    "signalmesh-pattern:" + details["name"].casefold()
+                ).hex[:12]
+            )
+
+            nodes.append({
+                "id": pattern_id,
+                "type": "Pattern",
+                "label": details["name"] + " pattern",
+                "description": (
+                    "The same analysis signal appears across multiple "
+                    "saved reports. This is a recurring signal association, "
+                    "not proof that the reports share an actor or campaign."
+                ),
+                "report_count": len(related_report_ids),
+                "report_ids": related_report_ids
+            })
+
+            edges.append({
+                "source": indicator_id,
+                "target": pattern_id,
+                "label": "recurs across reports"
+            })
+
+    return {
+        "data_source": "SQLite saved reports",
+        "is_demo": False,
+        "total_reports": len(reports),
+        "total_indicators": len(indicator_details),
+        "total_patterns": sum(
+            1 for node in nodes if node["type"] == "Pattern"
+        ),
+        "total_nodes": len(nodes),
+        "total_edges": len(edges),
+        "nodes": nodes,
+        "edges": edges,
+        "disclaimer": (
+            "Connections represent analysis signals found in submitted "
+            "reports. A shared signal does not prove common ownership, "
+            "coordination, or fraud. SignalMesh does not verify URLs "
+            "or identify real-world actors."
+        )
+    }

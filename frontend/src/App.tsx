@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import './App.css'
 
@@ -75,16 +74,40 @@ type Investigation = {
   }
 }
 
-type GraphNodeType = 'Pattern' | 'Domain' | 'Phone' | 'Report'
+type GraphNodeType = 'Pattern' | 'Indicator' | 'Report'
 
 type GraphNode = {
   id: string
   type: GraphNodeType
   label: string
-  x: number
-  y: number
   description: string
   evidence: string[]
+  report_count?: number
+  report_ids?: string[]
+  sources?: string[]
+  risk?: string
+  date?: string
+  report_type?: string
+  content?: string
+}
+
+type GraphEdge = {
+  source: string
+  target: string
+  label?: string
+}
+
+type GraphData = {
+  data_source: string
+  is_demo: boolean
+  total_reports: number
+  total_indicators: number
+  total_patterns: number
+  total_nodes: number
+  total_edges: number
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  disclaimer: string
 }
 
 const API = 'http://127.0.0.1:8000'
@@ -99,71 +122,9 @@ const navigation: { label: Page; icon: string }[] = [
   { label: 'Settings', icon: '⚙' },
 ]
 
-const graphNodes: GraphNode[] = [
-  {
-    id: 'pattern-bank', type: 'Pattern', label: 'Bank impersonation',
-    x: 500, y: 300,
-    description: 'A sample pattern grouping reports describing urgent bank-account verification requests.',
-    evidence: ['Urgency and account-verification wording', 'Illustrative related reports', 'Associated indicators require further review'],
-  },
-  {
-    id: 'domain-bank', type: 'Domain', label: 'secure-bank-verify.example',
-    x: 220, y: 150,
-    description: 'An illustrative domain appearing in reports about bank-account verification messages.',
-    evidence: ['Illustrative domain indicator', 'Associated with a sample pattern', 'Not independently verified'],
-  },
-  {
-    id: 'phone-bank', type: 'Phone', label: '+91 90000 12345',
-    x: 780, y: 150,
-    description: 'An illustrative phone number appearing in sample bank-related reports.',
-    evidence: ['Repeated in sample descriptions', 'Association is based on demo data', 'Ownership is not established'],
-  },
-  {
-    id: 'report-bank-1', type: 'Report', label: 'SM-001 · Bank verification',
-    x: 220, y: 470,
-    description: 'A sample report describing a fake bank-account verification request.',
-    evidence: ['Source: SMS', 'Status: Under review', 'Illustrative report'],
-  },
-  {
-    id: 'report-bank-2', type: 'Report', label: 'SM-005 · Account alert',
-    x: 780, y: 470,
-    description: 'An illustrative report with wording similar to a bank-impersonation pattern.',
-    evidence: ['Source: WhatsApp', 'Status: Needs investigation', 'Similarity is an investigative lead only'],
-  },
-  {
-    id: 'pattern-delivery', type: 'Pattern', label: 'Fake delivery alerts',
-    x: 500, y: 600,
-    description: 'A sample pattern grouping unexpected parcel notifications and tracking-link reports.',
-    evidence: ['Delivery-related wording', 'Illustrative related reports', 'Some reports mention tracking links'],
-  },
-  {
-    id: 'domain-delivery', type: 'Domain', label: 'parcel-track.example',
-    x: 500, y: 90,
-    description: 'An illustrative domain appearing in parcel-tracking message reports.',
-    evidence: ['Illustrative domain indicator', 'Associated with delivery-alert reports', 'Not independently verified'],
-  },
-  {
-    id: 'report-delivery', type: 'Report', label: 'SM-002 · Parcel link',
-    x: 500, y: 450,
-    description: 'A sample report describing a suspicious parcel-delivery link.',
-    evidence: ['Source: WhatsApp', 'Status: Suspicious', 'Illustrative report'],
-  },
-]
-
-const graphEdges = [
-  { from: 'pattern-bank', to: 'domain-bank' },
-  { from: 'pattern-bank', to: 'phone-bank' },
-  { from: 'pattern-bank', to: 'report-bank-1' },
-  { from: 'pattern-bank', to: 'report-bank-2' },
-  { from: 'pattern-delivery', to: 'domain-delivery' },
-  { from: 'pattern-delivery', to: 'report-delivery' },
-  { from: 'pattern-bank', to: 'pattern-delivery' },
-]
-
 const graphTypeColors: Record<GraphNodeType, string> = {
   Pattern: '#4779ad',
-  Domain: '#4e9ab5',
-  Phone: '#55a28a',
+  Indicator: '#4e9ab5',
   Report: '#c19a5b',
 }
 
@@ -353,23 +314,95 @@ function AIAnalysisPanel({ result }: { result: AnalysisResult }) {
   )
 }
 
-function ThreatGraph() {
-  const [filter, setFilter] = useState('All')
-  const [selectedNodeId, setSelectedNodeId] = useState('pattern-bank')
+/* ---------------------------------------------------------
+   DYNAMIC THREAT GRAPH
+   Receives real nodes and relationships from the backend.
+--------------------------------------------------------- */
 
-  const visibleNodes = graphNodes.filter(node => filter === 'All' || node.type === filter)
+function ThreatGraph({
+  graph,
+  loading,
+  error,
+  onRefresh,
+}: {
+  graph: GraphData | null
+  loading: boolean
+  error: string
+  onRefresh: () => void
+}) {
+  const [filter, setFilter] = useState('All')
+  const [selectedNodeId, setSelectedNodeId] = useState('')
+
+  // Memoise graph arrays so the useEffect dependencies remain stable.
+  const nodes = useMemo(() => graph?.nodes ?? [], [graph])
+  const edges = useMemo(() => graph?.edges ?? [], [graph])
+
+  useEffect(() => {
+    if (nodes.length === 0) {
+      setSelectedNodeId('')
+      return
+    }
+
+    if (!nodes.some(node => node.id === selectedNodeId)) {
+      setSelectedNodeId(nodes[0].id)
+    }
+  }, [nodes, selectedNodeId])
+
+  const visibleNodes = nodes.filter(
+    node => filter === 'All' || node.type === filter,
+  )
+
   const visibleIds = new Set(visibleNodes.map(node => node.id))
-  const visibleEdges = graphEdges.filter(edge => visibleIds.has(edge.from) && visibleIds.has(edge.to))
-  const selectedNode = graphNodes.find(node => node.id === selectedNodeId)
+
+  const visibleEdges = edges.filter(
+    edge => visibleIds.has(edge.source) && visibleIds.has(edge.target),
+  )
+
+  const selectedNode = nodes.find(node => node.id === selectedNodeId)
 
   const connectedNodes = selectedNode
-    ? graphEdges
-      .filter(edge => edge.from === selectedNode.id || edge.to === selectedNode.id)
-      .map(edge => graphNodes.find(node => node.id === (edge.from === selectedNode.id ? edge.to : edge.from)))
+    ? edges
+      .filter(edge => edge.source === selectedNode.id || edge.target === selectedNode.id)
+      .map(edge => {
+        const connectedId = edge.source === selectedNode.id ? edge.target : edge.source
+        return nodes.find(node => node.id === connectedId)
+      })
       .filter((node): node is GraphNode => Boolean(node))
     : []
 
-  const activeIds = new Set([selectedNodeId, ...connectedNodes.map(node => node.id)])
+  const activeIds = new Set([
+    selectedNodeId,
+    ...connectedNodes.map(node => node.id),
+  ])
+
+  const nodeGroups: GraphNodeType[] = ['Report', 'Indicator', 'Pattern']
+
+  const groupedNodes = nodeGroups.map(type => ({
+    type,
+    nodes: visibleNodes.filter(node => node.type === type),
+  }))
+
+  const maxColumnCount = Math.max(
+    ...groupedNodes.map(group => group.nodes.length),
+    1,
+  )
+
+  const graphHeight = Math.max(700, maxColumnCount * 115 + 100)
+
+  const positionedNodes = groupedNodes.flatMap(group => {
+    const x = group.type === 'Report' ? 165 : group.type === 'Indicator' ? 500 : 835
+
+    return group.nodes.map((node, index) => ({
+      ...node,
+      x,
+      y: ((index + 1) / (group.nodes.length + 1)) * graphHeight,
+    }))
+  })
+
+  const positionedById = new Map(positionedNodes.map(node => [node.id, node]))
+
+  const nodeCount = (type: GraphNodeType) =>
+    nodes.filter(node => node.type === type).length
 
   return (
     <>
@@ -377,139 +410,355 @@ function ThreatGraph() {
         <div>
           <div className="eyebrow">Relationship analysis</div>
           <h1>Threat Graph</h1>
-          <p>Explore connections between sample patterns, indicators and reports.</p>
+          <p>Explore connections between saved reports, detected indicators and recurring patterns.</p>
         </div>
-        <select className="graph-filter" value={filter} onChange={event => setFilter(event.target.value)}>
-          <option value="All">All node types</option>
-          <option value="Pattern">Patterns</option>
-          <option value="Domain">Domains</option>
-          <option value="Phone">Phone numbers</option>
-          <option value="Report">Reports</option>
-        </select>
+
+        <button className="secondary-button" onClick={onRefresh} disabled={loading}>
+          {loading ? 'Refreshing...' : '↻ Refresh graph'}
+        </button>
       </div>
 
       <div className="metrics-grid compact-metrics">
-        <Metric label="Graph nodes" value={String(visibleNodes.length)} detail="Visible entities" icon="◎" />
-        <Metric label="Relationships" value={String(visibleEdges.length)} detail="Illustrative connections" icon="⌁" />
-        <Metric label="Pattern groups" value="2" detail="Sample clusters" icon="◈" />
-        <Metric label="Data source" value="Demo" detail="Synthetic graph data" icon="▤" />
+        <Metric
+          label="Graph nodes"
+          value={String(graph?.total_nodes ?? 0)}
+          detail="Backend entities"
+          icon="◎"
+        />
+        <Metric
+          label="Relationships"
+          value={String(graph?.total_edges ?? 0)}
+          detail="Detected connections"
+          icon="⌁"
+        />
+        <Metric
+          label="Pattern groups"
+          value={String(graph?.total_patterns ?? 0)}
+          detail="Recurring signals"
+          icon="◈"
+        />
+        <Metric
+          label="Data source"
+          value={graph?.is_demo === false ? 'SQLite' : graph ? 'Demo' : '—'}
+          detail={graph?.data_source || 'Waiting for backend'}
+          icon="▤"
+        />
       </div>
 
+      {error && <div className="form-error">{error}</div>}
+
       <section className="panel graph-panel">
-        <PanelHeading title="Relationship network" subtitle="Select a node to inspect its details and connected entities." />
-        <div className="graph-stage">
-          <div className="graph-stage-glow" />
-          <svg viewBox="0 0 1000 700" role="img" aria-label="Interactive illustrative threat relationship graph">
-            <defs>
-              <filter id="nodeGlow">
-                <feGaussianBlur stdDeviation="5" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-              <radialGradient id="graphBackground">
-                <stop offset="0%" stopColor="#1c3552" />
-                <stop offset="100%" stopColor="#101e31" />
-              </radialGradient>
-            </defs>
-            <rect x="0" y="0" width="1000" height="700" fill="url(#graphBackground)" />
+        <PanelHeading
+          title="Relationship network"
+          subtitle="Select a node to inspect its details and connected entities."
+          action={
+            <select
+              className="graph-filter"
+              value={filter}
+              onChange={event => setFilter(event.target.value)}
+            >
+              <option value="All">All node types</option>
+              <option value="Report">Reports</option>
+              <option value="Indicator">Indicators</option>
+              <option value="Pattern">Patterns</option>
+            </select>
+          }
+        />
 
-            {visibleEdges.map(edge => {
-              const from = graphNodes.find(node => node.id === edge.from)!
-              const to = graphNodes.find(node => node.id === edge.to)!
-              const active = activeIds.has(edge.from) && activeIds.has(edge.to)
+        {loading && !graph ? (
+          <div className="empty-state">Loading relationship data from SignalMesh backend...</div>
+        ) : graph && graph.nodes.length > 0 ? (
+          <>
+            <div className="graph-stage">
+              <div className="graph-stage-glow" />
 
-              return (
-                <g key={`${edge.from}-${edge.to}`}>
-                  <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} className={`graph-link ${active ? 'graph-link-active' : ''}`} />
-                  {active && (
-                    <circle r="4" fill="#a8d7f0">
-                      <animateMotion dur="3s" repeatCount="indefinite" path={`M ${from.x} ${from.y} L ${to.x} ${to.y}`} />
-                    </circle>
-                  )}
-                </g>
-              )
-            })}
+              <svg
+                viewBox={`0 0 1000 ${graphHeight}`}
+                role="img"
+                aria-label="Interactive graph showing relationships between saved reports, indicators and patterns"
+                style={{ minHeight: '500px' }}
+              >
+                <defs>
+                  <filter id="nodeGlow">
+                    <feGaussianBlur stdDeviation="5" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
 
-            {visibleNodes.map(node => {
-              const active = node.id === selectedNodeId
-              const connected = activeIds.has(node.id)
-              const nodeColor = graphTypeColors[node.type]
+                  <radialGradient id="graphBackground">
+                    <stop offset="0%" stopColor="#1c3552" />
+                    <stop offset="100%" stopColor="#101e31" />
+                  </radialGradient>
+                </defs>
 
-              return (
-                <g
-                  key={node.id}
-                  className={`network-node ${active ? 'network-node-selected' : ''} ${connected ? 'network-node-connected' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`${node.type}: ${node.label}`}
-                  onClick={() => setSelectedNodeId(node.id)}
-                  onKeyDown={event => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      setSelectedNodeId(node.id)
-                    }
-                  }}
-                >
-                  {active && <circle cx={node.x} cy={node.y} r="43" fill={nodeColor} opacity=".13" className="node-pulse" />}
-                  <circle cx={node.x} cy={node.y} r={active ? 28 : 23} fill={nodeColor} fillOpacity={active ? '.32' : '.16'} stroke={nodeColor} strokeWidth={active ? 3 : 2} filter={active ? 'url(#nodeGlow)' : undefined} />
-                  <circle cx={node.x} cy={node.y} r="6" fill={nodeColor} />
-                  <text x={node.x} y={node.y + 43} textAnchor="middle" className="network-label">
-                    {node.label.length > 27 ? `${node.label.slice(0, 25)}…` : node.label}
-                  </text>
-                  <text x={node.x} y={node.y + 59} textAnchor="middle" className="network-type">{node.type.toUpperCase()}</text>
-                </g>
-              )
-            })}
-          </svg>
-        </div>
+                <rect
+                  x="0"
+                  y="0"
+                  width="1000"
+                  height={graphHeight}
+                  fill="url(#graphBackground)"
+                />
 
-        <div className="graph-legend">
-          {(Object.keys(graphTypeColors) as GraphNodeType[]).map(type => (
-            <span key={type}><i style={{ background: graphTypeColors[type] }} />{type}</span>
-          ))}
-          <span className="graph-legend-note">Select any node to explore its connections</span>
-        </div>
+                <text x="165" y="35" textAnchor="middle" className="network-type">
+                  REPORTS
+                </text>
+                <text x="500" y="35" textAnchor="middle" className="network-type">
+                  INDICATORS
+                </text>
+                <text x="835" y="35" textAnchor="middle" className="network-type">
+                  PATTERNS
+                </text>
+
+                {visibleEdges.map((edge, index) => {
+                  const from = positionedById.get(edge.source)
+                  const to = positionedById.get(edge.target)
+
+                  if (!from || !to) return null
+
+                  const active =
+                    activeIds.has(edge.source) &&
+                    activeIds.has(edge.target)
+
+                  return (
+                    <g key={`${edge.source}-${edge.target}-${index}`}>
+                      <line
+                        x1={from.x}
+                        y1={from.y}
+                        x2={to.x}
+                        y2={to.y}
+                        className={`graph-link ${active ? 'graph-link-active' : ''}`}
+                      />
+
+                      {active && (
+                        <circle r="4" fill="#a8d7f0">
+                          <animateMotion
+                            dur="3s"
+                            repeatCount="indefinite"
+                            path={`M ${from.x} ${from.y} L ${to.x} ${to.y}`}
+                          />
+                        </circle>
+                      )}
+                    </g>
+                  )
+                })}
+
+                {positionedNodes.map(node => {
+                  const active = node.id === selectedNodeId
+                  const connected = activeIds.has(node.id)
+                  const nodeColor = graphTypeColors[node.type]
+
+                  return (
+                    <g
+                      key={node.id}
+                      className={`network-node ${active ? 'network-node-selected' : ''} ${connected ? 'network-node-connected' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${node.type}: ${node.label}`}
+                      onClick={() => setSelectedNodeId(node.id)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          setSelectedNodeId(node.id)
+                        }
+                      }}
+                    >
+                      {active && (
+                        <circle
+                          cx={node.x}
+                          cy={node.y}
+                          r="43"
+                          fill={nodeColor}
+                          opacity=".13"
+                          className="node-pulse"
+                        />
+                      )}
+
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={active ? 28 : 23}
+                        fill={nodeColor}
+                        fillOpacity={active ? '.32' : '.16'}
+                        stroke={nodeColor}
+                        strokeWidth={active ? 3 : 2}
+                        filter={active ? 'url(#nodeGlow)' : undefined}
+                      />
+
+                      <circle cx={node.x} cy={node.y} r="6" fill={nodeColor} />
+
+                      <text
+                        x={node.x}
+                        y={node.y + 43}
+                        textAnchor="middle"
+                        className="network-label"
+                      >
+                        {node.label.length > 25
+                          ? `${node.label.slice(0, 23)}…`
+                          : node.label}
+                      </text>
+
+                      <text
+                        x={node.x}
+                        y={node.y + 59}
+                        textAnchor="middle"
+                        className="network-type"
+                      >
+                        {node.type.toUpperCase()}
+                      </text>
+                    </g>
+                  )
+                })}
+              </svg>
+            </div>
+
+            <div className="graph-legend">
+              {nodeGroups.map(type => (
+                <span key={type}>
+                  <i style={{ background: graphTypeColors[type] }} />
+                  {type}
+                </span>
+              ))}
+              <span className="graph-legend-note">
+                Select any node to explore its connections
+              </span>
+            </div>
+          </>
+        ) : (
+          <div className="empty-state">
+            {loading
+              ? 'Loading graph data...'
+              : 'No graph data is available yet. Submit and save reports containing detected signals to build the relationship network.'}
+          </div>
+        )}
       </section>
 
       <div className="graph-information-grid">
         <section className="panel graph-information-panel">
-          <PanelHeading title="Selected entity" subtitle={selectedNode?.id || 'No entity selected'} />
+          <PanelHeading
+            title="Selected entity"
+            subtitle={selectedNode?.id || 'No entity selected'}
+          />
+
           {selectedNode ? (
             <>
-              <div className="selected-entity-type" style={{ color: graphTypeColors[selectedNode.type] }}>{selectedNode.type}</div>
+              <div
+                className="selected-entity-type"
+                style={{ color: graphTypeColors[selectedNode.type] }}
+              >
+                {selectedNode.type}
+              </div>
+
               <h3 className="selected-entity-title">{selectedNode.label}</h3>
-              <p className="selected-entity-description">{selectedNode.description}</p>
+
+              <p className="selected-entity-description">
+                {selectedNode.description || 'No additional description is available for this entity.'}
+              </p>
+
+              <div className="detail-stat-grid">
+                <div>
+                  <small>Related reports</small>
+                  <strong>{selectedNode.report_count ?? selectedNode.report_ids?.length ?? 0}</strong>
+                </div>
+                <div>
+                  <small>Entity type</small>
+                  <strong>{selectedNode.type}</strong>
+                </div>
+              </div>
+
+              {selectedNode.risk && (
+                <div className="evidence-box">
+                  <strong>Report risk classification</strong>
+                  <p>{selectedNode.risk}</p>
+                </div>
+              )}
+
               <div className="evidence-list">
                 <strong>Evidence and observations</strong>
-                {selectedNode.evidence.map(item => (
-                  <div className="evidence-list-item" key={item}><span>•</span>{item}</div>
-                ))}
+
+                {selectedNode.evidence.length > 0 ? (
+                  selectedNode.evidence.map((item, index) => (
+                    <div className="evidence-list-item" key={`${item}-${index}`}>
+                      <span>•</span>{item}
+                    </div>
+                  ))
+                ) : (
+                  <div className="empty-state">No additional evidence available.</div>
+                )}
               </div>
+
+              {selectedNode.sources && selectedNode.sources.length > 0 && (
+                <div className="evidence-box">
+                  <strong>Detection sources</strong>
+                  <p>{selectedNode.sources.join(', ')}</p>
+                </div>
+              )}
+
+              {selectedNode.report_ids && selectedNode.report_ids.length > 0 && (
+                <div className="evidence-box">
+                  <strong>Related report IDs</strong>
+                  <p>{selectedNode.report_ids.join(', ')}</p>
+                </div>
+              )}
             </>
-          ) : <p className="empty-state">Select a node to view its details.</p>}
+          ) : (
+            <p className="empty-state">
+              Select a node in the graph to view its details.
+            </p>
+          )}
         </section>
 
         <section className="panel graph-information-panel">
-          <PanelHeading title="Connected entities" subtitle={`${connectedNodes.length} directly connected`} />
-          {connectedNodes.length ? (
+          <PanelHeading
+            title="Connected entities"
+            subtitle={`${connectedNodes.length} directly connected`}
+          />
+
+          {connectedNodes.length > 0 ? (
             <div className="connected-entity-list">
               {connectedNodes.map(node => (
-                <button key={node.id} className="connected-entity" onClick={() => setSelectedNodeId(node.id)}>
-                  <span className="connected-entity-dot" style={{ background: graphTypeColors[node.type] }} />
-                  <span><strong>{node.label}</strong><small>{node.type} · {node.id}</small></span>
+                <button
+                  key={node.id}
+                  className="connected-entity"
+                  onClick={() => setSelectedNodeId(node.id)}
+                >
+                  <span
+                    className="connected-entity-dot"
+                    style={{ background: graphTypeColors[node.type] }}
+                  />
+
+                  <span>
+                    <strong>{node.label}</strong>
+                    <small>{node.type} · {node.id}</small>
+                  </span>
+
                   <span className="connected-arrow">→</span>
                 </button>
               ))}
             </div>
-          ) : <p className="empty-state">No connected entities are visible with this filter.</p>}
+          ) : (
+            <p className="empty-state">
+              {selectedNode
+                ? 'No directly connected entities were found for this node.'
+                : 'Select an entity to explore its connections.'}
+            </p>
+          )}
         </section>
       </div>
 
       <div className="network-insight">
         <strong>How to interpret this graph</strong>
-        <p>Connections represent relationships in illustrative sample data. They are investigative leads only and do not prove common ownership, malicious intent or criminal activity.</p>
+        <p>
+          {graph?.disclaimer ||
+            'Connections represent analysis signals found in submitted reports. Shared signals do not prove common ownership, coordination or fraud.'}
+        </p>
+      </div>
+
+      <div className="chart-footnote">
+        {graph
+          ? `Live backend data · ${graph.total_reports} reports · ${nodeCount('Indicator')} indicators · ${nodeCount('Pattern')} recurring patterns`
+          : 'Waiting for graph data from the backend.'}
       </div>
     </>
   )
@@ -542,6 +791,10 @@ function App() {
   const [investigationError, setInvestigationError] = useState('')
   const [selectedCase, setSelectedCase] = useState('')
 
+  const [graph, setGraph] = useState<GraphData | null>(null)
+  const [loadingGraph, setLoadingGraph] = useState(true)
+  const [graphError, setGraphError] = useState('')
+
   const [reportType, setReportType] = useState('Message')
   const [reportContent, setReportContent] = useState('')
   const [reportContext, setReportContext] = useState('')
@@ -551,7 +804,6 @@ function App() {
   const [settingsSaved, setSettingsSaved] = useState(false)
   const [submittingReport, setSubmittingReport] = useState(false)
 
-  // AI analysis state
   const [aiResult, setAiResult] = useState<AnalysisResult | null>(null)
   const [analyzing, setAnalyzing] = useState(false)
   const [analysisError, setAnalysisError] = useState('')
@@ -673,11 +925,98 @@ function App() {
     }
   }
 
+  async function loadGraph() {
+    try {
+      setGraphError('')
+
+      const response = await fetch(`${API}/api/graph`)
+
+      if (!response.ok) {
+        throw new Error(`Threat Graph request failed (${response.status}).`)
+      }
+
+      const data = await response.json()
+
+      if (!Array.isArray(data.nodes) || !Array.isArray(data.edges)) {
+        throw new Error('The backend returned an unexpected graph response.')
+      }
+
+      const mappedNodes: GraphNode[] = data.nodes.map((item: Record<string, unknown>) => {
+        const typeValue = String(item.type ?? 'Indicator')
+
+        const type: GraphNodeType =
+          typeValue === 'Report' || typeValue === 'Pattern'
+            ? typeValue
+            : 'Indicator'
+
+        const reportIds = Array.isArray(item.report_ids)
+          ? item.report_ids.map((id: unknown) => String(id))
+          : []
+
+        const evidence = Array.isArray(item.evidence)
+          ? item.evidence.map((entry: unknown) => String(entry))
+          : []
+
+        const sources = Array.isArray(item.sources)
+          ? item.sources.map((entry: unknown) => String(entry))
+          : []
+
+        const label = String(item.label ?? item.name ?? item.id ?? 'Unknown entity')
+
+        const description =
+          type === 'Report'
+            ? 'A saved community report retrieved from the SignalMesh database.'
+            : type === 'Indicator'
+              ? `An analysis signal detected across ${Number(item.report_count ?? reportIds.length)} saved report(s).`
+              : `A recurring pattern identified across ${Number(item.report_count ?? reportIds.length)} saved report(s).`
+
+        return {
+          id: String(item.id ?? label),
+          type,
+          label,
+          description,
+          evidence,
+          report_count: Number(item.report_count ?? reportIds.length),
+          report_ids: reportIds,
+          sources,
+          risk: item.risk ? String(item.risk) : undefined,
+          date: item.date ? String(item.date) : undefined,
+          report_type: item.report_type ? String(item.report_type) : undefined,
+          content: item.content ? String(item.content) : undefined,
+        }
+      })
+
+      const mappedEdges: GraphEdge[] = data.edges.map((item: Record<string, unknown>) => ({
+        source: String(item.source ?? ''),
+        target: String(item.target ?? ''),
+        label: item.label ? String(item.label) : undefined,
+      })).filter((edge: GraphEdge) => edge.source && edge.target)
+
+      setGraph({
+        data_source: String(data.data_source ?? 'SignalMesh backend'),
+        is_demo: Boolean(data.is_demo),
+        total_reports: Number(data.total_reports ?? 0),
+        total_indicators: Number(data.total_indicators ?? 0),
+        total_patterns: Number(data.total_patterns ?? 0),
+        total_nodes: Number(data.total_nodes ?? mappedNodes.length),
+        total_edges: Number(data.total_edges ?? mappedEdges.length),
+        nodes: mappedNodes,
+        edges: mappedEdges,
+        disclaimer: String(data.disclaimer ?? ''),
+      })
+    } catch (error) {
+      setGraphError(error instanceof Error ? error.message : 'Unable to load Threat Graph data.')
+    } finally {
+      setLoadingGraph(false)
+    }
+  }
+
   useEffect(() => {
     void loadReports()
     void loadDashboard()
     void loadIndicators()
     void loadInvestigations()
+    void loadGraph()
   }, [])
 
   const filteredIndicators = useMemo(() => indicators.filter(item => {
@@ -804,7 +1143,13 @@ function App() {
       if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Unable to submit the report.')
       if (!data.report) throw new Error('The backend response did not contain a report.')
 
-      await Promise.all([loadReports(), loadDashboard(), loadIndicators(), loadInvestigations()])
+      await Promise.all([
+        loadReports(),
+        loadDashboard(),
+        loadIndicators(),
+        loadInvestigations(),
+        loadGraph(),
+      ])
 
       setReportSuccess(true)
       setReportContent('')
@@ -968,7 +1313,6 @@ function App() {
 
               {reportError && <div className="form-error">{reportError}</div>}
               {reportSuccess && <div className="form-success">Report submitted successfully and saved to the SignalMesh database.</div>}
-
               {analysisError && <div className="form-error">{analysisError}</div>}
 
               <div className="privacy-note">ⓘ Do not include passwords, OTPs, banking credentials or other sensitive personal information.</div>
@@ -1314,7 +1658,7 @@ function App() {
             <span className="setting-value">SQLite backend</span>
           </div>
           <div className="settings-notice">
-            Report submission, retrieval, dashboard statistics, Threat Intelligence and Investigation use the SignalMesh FastAPI backend. AI analysis uses a local Ollama model. Threat Graph data remains illustrative.
+            Report submission, retrieval, dashboard statistics, Threat Intelligence, Investigation and Threat Graph use the SignalMesh FastAPI backend. AI analysis uses a local Ollama model.
           </div>
           <button className="primary-button" onClick={() => setSettingsSaved(true)}>Save preferences</button>
           {settingsSaved && <span className="save-confirmation">Demo preference acknowledged.</span>}
@@ -1327,7 +1671,14 @@ function App() {
     Overview: renderOverview,
     'Submit a Report': renderSubmission,
     'Threat Intelligence': renderIntelligence,
-    'Threat Graph': () => <ThreatGraph />,
+    'Threat Graph': () => (
+      <ThreatGraph
+        graph={graph}
+        loading={loadingGraph}
+        error={graphError}
+        onRefresh={() => void loadGraph()}
+      />
+    ),
     Investigation: renderInvestigation,
     'Reports & Analytics': renderAnalytics,
     Settings: renderSettings,
@@ -1377,7 +1728,7 @@ function App() {
           {pageContent[activePage]()}
           <footer className="app-footer">
             SignalMesh · Community Scam Intelligence Network
-            <span>Sample graph data · Backend-connected reports, indicators and investigations</span>
+            <span>Backend-connected reports, indicators, investigations and threat graph</span>
           </footer>
         </div>
       </main>
